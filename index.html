@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>RoadToStrategy - Calculator (Realtime Sessions)</title>
+  <title>RoadToStrategy - Calculator (Realtime Sessions) - Fixed</title>
   <style>
     body { font-family: Arial, sans-serif; margin: 20px; background: #0b0b0d; color: #eee; }
     h1 { text-align: center; }
@@ -28,6 +28,7 @@
     .driver-select { width:160px; padding:6px; }
     .session-badge { background:#112244; padding:8px; border-radius:6px; display:inline-block; margin-top:6px; }
     .small { font-size:12px; color:#ccc; }
+    footer { background-color:#050535; color:#eee; padding:20px; text-align:center; font-family:Arial, sans-serif; margin-top:30px; }
   </style>
 </head>
 <body>
@@ -97,24 +98,20 @@
 
   <script>
     // ====== REPLACE THE firebaseConfig BELOW WITH YOURS FROM FIREBASE CONSOLE ======
-// Import the functions you need from the SDKs you need
-import { initializeApp } from "firebase/app";
-// TODO: Add SDKs for Firebase products that you want to use
-// https://firebase.google.com/docs/web/setup#available-libraries
-
-// Your web app's Firebase configuration
 const firebaseConfig = {
-  apiKey: "AIzaSyChRP-5UszbLGu1zqKEVeFplqOhIQdaHWU",
-  authDomain: "roadtostrategy-f223a.firebaseapp.com",
-  databaseURL: "https://roadtostrategy-f223a-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId: "roadtostrategy-f223a",
-  storageBucket: "roadtostrategy-f223a.firebasestorage.app",
-  messagingSenderId: "875891030840",
-  appId: "1:875891030840:web:3f06dec24df25084d5dfcd"
+  apiKey: "AIzaSyDFBRrpvf9j4_C6bIhaOSsgYD0__UsC9gY",
+  authDomain: "roadtostrategy.firebaseapp.com",
+  databaseURL: "https://roadtostrategy-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "roadtostrategy",
+  storageBucket: "roadtostrategy.firebasestorage.app",
+  messagingSenderId: "778054874387",
+  appId: "1:778054874387:web:d2072bfdf825ee571156e6",
+  measurementId: "G-N5QNFZ0XEH"
 };
 
-// Initialize Firebase
-const app = initializeApp(firebaseConfig);
+    // Initialize Firebase
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
 
     // ========== Session / Sync globals ===========
     const DRIVER_COUNT = 8;
@@ -154,19 +151,23 @@ const app = initializeApp(firebaseConfig);
       for(let i=1;i<=DRIVER_COUNT;i++){
         const div = document.createElement('div');
         div.className = 'driver-input';
-        div.innerHTML = `
-          <label class="driver-label">Driver ${i}</label>
-          <input id="driverName-${i}" placeholder="Name" type="text">
-          <input id="driverLap-${i}" placeholder="Avg Lap (sec)" type="number" style="margin-top:6px;">
-        `;
+        div.innerHTML = `\n          <label class="driver-label">Driver ${i}</label>\n          <input id="driverName-${i}" placeholder="Name" type="text">\n          <input id="driverLap-${i}" placeholder="Avg Lap (sec)" type="number" style="margin-top:6px;">\n        `;
         grid.appendChild(div);
 
-        // attach listeners to save driver changes when in session
+        // attach listeners to save driver changes when in session or to recalc locally
         (function(idx){
-          const nameEl = div.querySelector(`#driverName-${i}`);
-          const lapEl = div.querySelector(`#driverLap-${i}`);
-          nameEl.addEventListener('change', ()=> saveDriversToSession());
-          lapEl.addEventListener('change', ()=> saveDriversToSession());
+          const nameEl = div.querySelector(`#driverName-${idx}`);
+          const lapEl = div.querySelector(`#driverLap-${idx}`);
+          if (nameEl) nameEl.addEventListener('input', ()=>{
+            // always recalc locally
+            calculateStrategy();
+            // upload to session if connected
+            if (sessionId && !suppressLocalWrites) saveDriversToSession();
+          });
+          if (lapEl) lapEl.addEventListener('input', ()=>{
+            calculateStrategy();
+            if (sessionId && !suppressLocalWrites) saveDriversToSession();
+          });
         })(i);
       }
     }
@@ -176,13 +177,16 @@ const app = initializeApp(firebaseConfig);
       const panel = document.getElementById('endurancePanel');
       panel.style.display = on ? 'block' : 'none';
       if(!on){ assignments = {}; }
+      // re-render to apply endurance changes
+      calculateStrategy();
     }
 
     function getDrivers(){
       const drivers = [];
       for(let i=1;i<=DRIVER_COUNT;i++){
         const name = (document.getElementById(`driverName-${i}`)?.value || '').trim();
-        const lap = parseFloat(document.getElementById(`driverLap-${i}`)?.value);
+        const lapVal = document.getElementById(`driverLap-${i}`)?.value;
+        const lap = lapVal === undefined || lapVal === '' ? null : parseFloat(lapVal);
         drivers.push({
           index: i,
           name: name || `Driver ${i}`,
@@ -192,11 +196,13 @@ const app = initializeApp(firebaseConfig);
       return drivers;
     }
 
-    // ========== Simulation (unchanged) ==========
+    // ========== Simulation (unchanged logic but more defensive) ==========
     function simulateGreedy(opts) {
       const { raceStart, raceEndTime, avgLapTime, tankCapacity, maxFuelPerLap,
               pitTime, stintTimerSec, formationLaps, formationTime,
               fuelFactor, strategy, drivers } = opts;
+
+      const drvList = Array.isArray(drivers) ? drivers : [];
 
       let rows = [];
       let pitstops = 0;
@@ -208,25 +214,31 @@ const app = initializeApp(firebaseConfig);
       if (!assignments[strategy]) assignments[strategy] = {};
       if (!manualAdjustments[strategy]) manualAdjustments[strategy] = {};
 
-      while (!finished) {
+      // guard against invalid numeric inputs
+      const safeAvgLap = Math.max(1, Number(avgLapTime) || 1);
+      const safeTank = Math.max(1, Number(tankCapacity) || 1);
+      const safeMaxFuelPerLap = Math.max(0.0001, Number(maxFuelPerLap) || 0.0001);
+      const safeStintTimer = Math.max(1, Number(stintTimerSec) || 1);
+
+      while (!finished && lapsCompleted < 10000) { // safety cap
         stintIndex++;
 
-        let assignedDriverIndex = assignments[strategy][stintIndex];
-        let lapSecondsForStint = avgLapTime;
+        let assignedDriverIndex = assignments[strategy] && assignments[strategy][stintIndex] ? assignments[strategy][stintIndex] : null;
+        let lapSecondsForStint = safeAvgLap;
         if (assignedDriverIndex) {
-          const drv = drivers.find(d => d.index === assignedDriverIndex);
+          const drv = drvList.find(d => d.index === Number(assignedDriverIndex));
           if (drv && drv.avgLap) lapSecondsForStint = drv.avgLap;
         }
 
-        let margin = (strategy === "safe" ? 30 : 0); // 30s Sicherheitsreserve nur bei Safe
-        let maxPossible = Math.min(
-          Math.floor((stintTimerSec - (stintIndex === 1 ? formationTime : 0) - margin) / lapSecondsForStint),
-          Math.floor(tankCapacity / (maxFuelPerLap * fuelFactor))
-        );
+        let margin = (strategy === "safe" ? 30 : 0); // 30s buffer for safe
+        let maxPossibleByTime = Math.floor((safeStintTimer - (stintIndex === 1 ? formationTime : 0) - margin) / lapSecondsForStint);
+        let maxPossibleByFuel = Math.floor(safeTank / (safeMaxFuelPerLap * fuelFactor));
+        let maxPossible = Math.min(maxPossibleByTime, maxPossibleByFuel);
         if (maxPossible < 1) maxPossible = 1;
 
         let lapsThisStint = maxPossible;
         if (manualAdjustments[strategy] && manualAdjustments[strategy][stintIndex]) {
+          // manualAdjustments store target lapsEnd, so compute delta
           lapsThisStint = manualAdjustments[strategy][stintIndex] - lapsCompleted;
           if (lapsThisStint < 1) lapsThisStint = 1;
         }
@@ -283,7 +295,7 @@ const app = initializeApp(firebaseConfig);
       const firstStint = plan.rows[0];
       if (firstStint) {
         const startFuel = firstStint.fuelThisStint;
-        html += `<tr class='highlight-row'><td colspan='9'>🚦 Start Fuel: ${startFuel.toFixed(1)} L (inkl. Formation Lap), Max Fuel/Lap = ${globalMaxFuelPerLap.toFixed(2)} L</td></tr>`;
+        html += `<tr class='highlight-row'><td colspan='9'>🚦 Start Fuel: ${startFuel.toFixed(1)} L (inkl. Formation Lap), Max Fuel/Lap = ${Number(maxFuelPerLap).toFixed(2)} L</td></tr>`;
       }
 
       plan.rows.forEach((r, idx)=>{
@@ -316,7 +328,7 @@ const app = initializeApp(firebaseConfig);
                  `<td>${fmtTime(r.stintEndTime)}</td><td>${fuelNext}</td><td>${r.lapsThisStint}</td><td>${fmtHMS(r.stintSeconds)}</td>`+
                  `<td>${selectHtml} ${warningMark}</td><td>${r.remark}${stintWarn}</td></tr>`;
 
-          html += `<tr class='info-row'><td colspan='9'>Stint ${r.stintIndex} info → Max Fuel/Lap = ${globalMaxFuelPerLap.toFixed(2)} L</td></tr>`;
+          html += `<tr class='info-row'><td colspan='9'>Stint ${r.stintIndex} info → Max Fuel/Lap = ${Number(maxFuelPerLap).toFixed(2)} L</td></tr>`;
         }
       });
 
@@ -327,54 +339,59 @@ const app = initializeApp(firebaseConfig);
 
     // ========== Core calculation (unchanged) ===========
     function calculateStrategy() {
-      const maxFuelPerLap = parseFloat(document.getElementById('fuelPerLap').value);
-      const avgLapTimeInput = toSeconds(document.getElementById('avgLapTime').value);
-      const raceDuration = parseFloat(document.getElementById('raceDuration').value);
-      const tankCapacity = parseFloat(document.getElementById('tankCapacity').value);
-      const pitTime = parseFloat(document.getElementById('pitTime').value);
-      const stintTimer = parseFloat(document.getElementById('stintTimer').value);
-      const formationLap = document.getElementById('formationLap').value;
-      const raceStartTime = document.getElementById('raceStartTime').value;
+      try{
+        const maxFuelPerLap = parseFloat(document.getElementById('fuelPerLap').value) || 0;
+        const avgLapTimeInput = toSeconds(document.getElementById('avgLapTime').value);
+        const raceDuration = parseFloat(document.getElementById('raceDuration').value) || 0;
+        const tankCapacity = parseFloat(document.getElementById('tankCapacity').value) || 0;
+        const pitTime = parseFloat(document.getElementById('pitTime').value) || 0;
+        const stintTimer = parseFloat(document.getElementById('stintTimer').value) || 0;
+        const formationLap = document.getElementById('formationLap').value;
+        const raceStartTime = document.getElementById('raceStartTime').value;
 
-      let raceStart = new Date();
-      if (raceStartTime) {
-        const [hh, mm] = raceStartTime.split(":").map(x=>parseInt(x,10));
-        raceStart.setHours(hh,mm,0,0);
+        let raceStart = new Date();
+        if (raceStartTime) {
+          const [hh, mm] = raceStartTime.split(":").map(x=>parseInt(x,10));
+          raceStart.setHours(hh,mm,0,0);
+        }
+        const raceEndTime = new Date(raceStart.getTime()+raceDuration*3600*1000);
+
+        const formationLaps = (formationLap==='full')?1:(formationLap==='short')?0.5:0;
+        const formationTime = formationLaps * avgLapTimeInput * 1.05; // +5% longer
+
+        stintTimerSecGlobal = stintTimer*60;
+        globalMaxFuelPerLap = maxFuelPerLap;
+        globalFormationLaps = formationLaps;
+        globalFormationTime = formationTime;
+
+        const drivers = getDrivers();
+
+        const commonOpts = {
+          raceStart,
+          raceEndTime,
+          avgLapTime: avgLapTimeInput,
+          tankCapacity,
+          maxFuelPerLap,
+          pitTime,
+          stintTimerSec: stintTimerSecGlobal,
+          formationLaps,
+          formationTime
+        };
+
+        const simple = simulateGreedy({...commonOpts, fuelFactor:1, strategy:'simple', drivers});
+        const alt = simulateGreedy({...commonOpts, fuelFactor:0.98, strategy:'alt', drivers});
+        const safe = simulateGreedy({...commonOpts, fuelFactor:1, strategy:'safe', drivers});
+
+        let html = "";
+        html += renderPlan('Basic strategy', simple, 'simple', maxFuelPerLap, drivers);
+        html += renderPlan('Alternative strategy', alt, 'alt', maxFuelPerLap, drivers);
+        html += renderPlan('Safe strategy', safe, 'safe', maxFuelPerLap, drivers);
+
+        document.getElementById('results').innerHTML = html;
+      }catch(e){
+        console.error('Fehler in calculateStrategy:', e);
+        document.getElementById('results').innerHTML = '<div style="color:#f88;">Fehler bei der Berechnung — sieh die Konsole an.</div>';
       }
-      const raceEndTime = new Date(raceStart.getTime()+raceDuration*3600*1000);
-
-      const formationLaps = (formationLap==='full')?1:(formationLap==='short')?0.5:0;
-      const formationTime = formationLaps * avgLapTimeInput * 1.05; // +5% länger
-
-      stintTimerSecGlobal = stintTimer*60;
-      globalMaxFuelPerLap = maxFuelPerLap;
-      globalFormationLaps = formationLaps;
-      globalFormationTime = formationTime;
-
-      const drivers = getDrivers();
-
-      const commonOpts = {
-        raceStart,
-        raceEndTime,
-        avgLapTime: avgLapTimeInput,
-        tankCapacity,
-        maxFuelPerLap,
-        pitTime,
-        stintTimerSec: stintTimerSecGlobal,
-        formationLaps,
-        formationTime
-      };
-
-      const simple = simulateGreedy({...commonOpts, fuelFactor:1, strategy:'simple', drivers});
-      const alt = simulateGreedy({...commonOpts, fuelFactor:0.98, strategy:'alt', drivers});
-      const safe = simulateGreedy({...commonOpts, fuelFactor:1, strategy:'safe', drivers});
-
-      let html = "";
-      html += renderPlan('Basic strategy', simple, 'simple', maxFuelPerLap, drivers);
-      html += renderPlan('Alternative strategy', alt, 'alt', maxFuelPerLap, drivers);
-      html += renderPlan('Safe strategy', safe, 'safe', maxFuelPerLap, drivers);
-
-      document.getElementById('results').innerHTML = html;
     }
 
     // ========== Sync helper functions (DB read/write) ==========
@@ -395,8 +412,8 @@ const app = initializeApp(firebaseConfig);
           raceStartTime: document.getElementById('raceStartTime').value
         },
         drivers: getDrivers(),
-        manualAdjustments: {},
-        assignments: {},
+        manualAdjustments: manualAdjustments || {},
+        assignments: assignments || {},
         createdAt: Date.now()
       };
 
@@ -490,6 +507,11 @@ const app = initializeApp(firebaseConfig);
           if (nameEl) nameEl.value = d.name || '';
           if (lapEl) lapEl.value = d.avgLap || '';
         });
+
+        // if there is driver data, enable endurance UI so users see it immediately
+        const hasAnyDriver = data.drivers.some(d => (d.name && d.name.toString().trim() !== '') || (d.avgLap !== null && d.avgLap !== undefined && d.avgLap !== ''));
+        document.getElementById('enduranceMode').checked = hasAnyDriver;
+        document.getElementById('endurancePanel').style.display = hasAnyDriver ? 'block' : 'none';
       }
 
       // manualAdjustments and assignments
@@ -510,9 +532,11 @@ const app = initializeApp(firebaseConfig);
     }
 
     function saveDriversToSession(){
-      if (!sessionId || suppressLocalWrites) return;
       const arr = getDrivers();
-      db.ref('sessions/' + sessionId + '/drivers').set(arr).catch(err=>console.error(err));
+      if (sessionId && !suppressLocalWrites){
+        db.ref('sessions/' + sessionId + '/drivers').set(arr).catch(err=>console.error(err));
+      }
+      // Do not return early — this function is now safe to call locally to trigger db upload when in session.
     }
 
     function saveManualAdjustmentsToSession(){
@@ -550,12 +574,9 @@ const app = initializeApp(firebaseConfig);
     }
 
     function assignDriver(strategy, stintIndex, driverValue){
-      const strategies = ['simple','alt','safe'];
       const val = driverValue ? Number(driverValue) : null;
-      strategies.forEach(s=>{
-        if (!assignments[s]) assignments[s] = {};
-        assignments[s][stintIndex] = val;
-      });
+      if (!assignments[strategy]) assignments[strategy] = {};
+      assignments[strategy][stintIndex] = val;
 
       if (sessionId){ saveAssignmentsToSession(); } else { calculateStrategy(); }
     }
@@ -574,14 +595,16 @@ const app = initializeApp(firebaseConfig);
 
   </script>
 
-</body>
-<footer style="background-color:#050535; color:#eee; padding:20px; text-align:center; font-family:Arial, sans-serif;">
-  <div style="display:flex; align-items:center; justify-content:center; gap:15px; flex-wrap:wrap;">
-    <img src="profilbild.png" alt="Profilbild" style="width:80px; height:80px; border-radius:50%; object-fit:cover; border:2px solid #fff;">
-    <div style="max-width:400px; text-align:left;">
-      <p style="margin:0 0 10px 0;">Hi, I share my passion for simracing and real motorsport on TikTok. I am working day by day to work one day in the motorsport paddock. Follow my journey and have a good race with hopefully the right strategy ;)</p>
-      <a href="https://www.tiktok.com/@roadtopaddock2" target="_blank" style="display:inline-block; background-color:#25F4EE; color:#000; padding:5px 10px; border-radius:5px; text-decoration:none; font-weight:bold; transition:0.2s;">Follow me on TikTok</a>
+  <footer>
+    <div style="display:flex; align-items:center; justify-content:center; gap:15px; flex-wrap:wrap;">
+      <img src="profilbild.png" alt="Profilbild" style="width:80px; height:80px; border-radius:50%; object-fit:cover; border:2px solid #fff;">
+      <div style="max-width:400px; text-align:left;">
+        <p style="margin:0 0 10px 0;">Hi, I share my passion for simracing and real motorsport on TikTok. I am working day by day to work one day in the motorsport paddock. Follow my journey and have a good race with hopefully the right strategy ;)</p>
+        <a href="https://www.tiktok.com/@roadtopaddock2" target="_blank" style="display:inline-block; background-color:#25F4EE; color:#000; padding:5px 10px; border-radius:5px; text-decoration:none; font-weight:bold; transition:0.2s;">Follow me on TikTok</a>
+      </div>
     </div>
-  </div>
-</footer>
+  </footer>
+
+</body>
 </html>
+
