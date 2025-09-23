@@ -97,20 +97,24 @@
 
   <script>
     // ====== REPLACE THE firebaseConfig BELOW WITH YOURS FROM FIREBASE CONSOLE ======
+// Import the functions you need from the SDKs you need
+import { initializeApp } from "firebase/app";
+// TODO: Add SDKs for Firebase products that you want to use
+// https://firebase.google.com/docs/web/setup#available-libraries
+
+// Your web app's Firebase configuration
 const firebaseConfig = {
-  apiKey: "AIzaSyDFBRrpvf9j4_C6bIhaOSsgYD0__UsC9gY",
-  authDomain: "roadtostrategy.firebaseapp.com",
-  databaseURL: "https://roadtostrategy-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId: "roadtostrategy",
-  storageBucket: "roadtostrategy.firebasestorage.app",
-  messagingSenderId: "778054874387",
-  appId: "1:778054874387:web:d2072bfdf825ee571156e6",
-  measurementId: "G-N5QNFZ0XEH"
+  apiKey: "AIzaSyChRP-5UszbLGu1zqKEVeFplqOhIQdaHWU",
+  authDomain: "roadtostrategy-f223a.firebaseapp.com",
+  databaseURL: "https://roadtostrategy-f223a-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "roadtostrategy-f223a",
+  storageBucket: "roadtostrategy-f223a.firebasestorage.app",
+  messagingSenderId: "875891030840",
+  appId: "1:875891030840:web:3f06dec24df25084d5dfcd"
 };
 
-    // Initialize Firebase
-    firebase.initializeApp(firebaseConfig);
-    const db = firebase.database();
+// Initialize Firebase
+const app = initializeApp(firebaseConfig);
 
     // ========== Session / Sync globals ===========
     const DRIVER_COUNT = 8;
